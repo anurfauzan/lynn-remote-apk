@@ -29,6 +29,10 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.nio.ByteBuffer;
 
+import java.net.ConnectException;
+import java.net.SocketTimeoutException;
+import java.util.concurrent.TimeUnit;
+
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -48,7 +52,10 @@ public class ScreenShareService extends Service {
     private static final String CHANNEL_ID = "lynn_remote";
     private static final int NOTIF_ID = 7;
 
-    private final OkHttpClient http = new OkHttpClient();
+    private final OkHttpClient http = new OkHttpClient.Builder()
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .build();
     private WebSocket socket;
     private MediaProjection projection;
     private VirtualDisplay virtualDisplay;
@@ -76,26 +83,33 @@ public class ScreenShareService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        startInForeground(false);
-        if (intent == null) return START_NOT_STICKY;
-
-        if (intent.hasExtra(EXTRA_RESULT_CODE) && projection == null && paired) {
-            int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0);
-            Intent data;
-            if (Build.VERSION.SDK_INT >= 33) {
-                data = intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent.class);
-            } else {
-                data = intent.getParcelableExtra(EXTRA_RESULT_DATA);
+        try {
+            if (intent != null && intent.hasExtra(EXTRA_RESULT_CODE) && projection == null && paired) {
+                startInForeground(true);
+                int resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, 0);
+                Intent data;
+                if (Build.VERSION.SDK_INT >= 33) {
+                    data = intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent.class);
+                } else {
+                    data = intent.getParcelableExtra(EXTRA_RESULT_DATA);
+                }
+                if (data != null) startCapture(resultCode, data);
+                return START_STICKY;
             }
-            if (data != null) startCapture(resultCode, data);
-            return START_STICKY;
-        }
 
-        String host = intent.getStringExtra(EXTRA_HOST);
-        int port = intent.getIntExtra(EXTRA_PORT, 17890);
-        String token = intent.getStringExtra(EXTRA_TOKEN);
-        if (host != null && token != null) connect(host, port, token);
-        return START_STICKY;
+            startInForeground(false);
+            if (intent == null) return START_NOT_STICKY;
+
+            String host = intent.getStringExtra(EXTRA_HOST);
+            int port = intent.getIntExtra(EXTRA_PORT, 17890);
+            String token = intent.getStringExtra(EXTRA_TOKEN);
+            if (host != null && token != null) connect(host, port, token);
+            return START_STICKY;
+        } catch (Exception e) {
+            sendStatus("Sesi gagal dimulai");
+            stopSelf();
+            return START_NOT_STICKY;
+        }
     }
 
     private void connect(String host, int port, String token) {
@@ -135,7 +149,7 @@ public class ScreenShareService extends Service {
             @Override
             public void onFailure(WebSocket webSocket, Throwable t, @Nullable Response response) {
                 paired = false;
-                sendStatus("Gagal konek: " + t.getMessage());
+                sendStatus(describeConnectFailure(t));
                 stopCapture();
             }
         });
@@ -147,9 +161,9 @@ public class ScreenShareService extends Service {
             String type = msg.optString("type");
             if ("hello_ok".equals(type)) {
                 paired = true;
-                sendStatus("Pairing berhasil. Izinkan share layar.");
+                sendStatus("Pairing berhasil");
             } else if ("error".equals(type)) {
-                sendStatus(msg.optString("message", "Pairing ditolak"));
+                sendStatus("Token ditolak");
             } else if ("stop".equals(type)) {
                 sendStatus("PC menghentikan sesi");
                 stopSelf();
@@ -173,7 +187,17 @@ public class ScreenShareService extends Service {
     }
 
     private void startCapture(int resultCode, Intent data) {
+        try {
+            startCaptureInternal(resultCode, data);
+        } catch (Exception e) {
+            stopCapture();
+            sendStatus("Share layar gagal dimulai");
+        }
+    }
+
+    private void startCaptureInternal(int resultCode, Intent data) {
         MediaProjectionManager mgr = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
+        startInForeground(true);
         projection = mgr.getMediaProjection(resultCode, data);
         if (projection == null) {
             sendStatus("Izin share layar gagal");
@@ -186,7 +210,6 @@ public class ScreenShareService extends Service {
                 sendStatus("Share layar dihentikan");
             }
         }, new Handler(Looper.getMainLooper()));
-        startInForeground(true);
 
         captureThread = new HandlerThread("lynn-capture");
         captureThread.start();
@@ -281,11 +304,37 @@ public class ScreenShareService extends Service {
         }
     }
 
+    private String describeConnectFailure(Throwable t) {
+        String message = t == null || t.getMessage() == null ? "" : t.getMessage();
+        String lower = message.toLowerCase();
+        Throwable cause = t;
+        while (cause != null) {
+            if (cause instanceof SocketTimeoutException) {
+                return "Timeout: PC tidak merespons";
+            }
+            if (cause instanceof ConnectException && cause.getMessage() != null
+                    && cause.getMessage().toLowerCase().contains("refused")) {
+                return "Connection refused: PC menolak koneksi";
+            }
+            cause = cause.getCause();
+        }
+        if (lower.contains("refused") || lower.contains("econnrefused")) {
+            return "Connection refused: PC menolak koneksi";
+        }
+        if (lower.contains("timeout") || lower.contains("timed out") || lower.contains("after 10000ms")
+                || lower.contains("failed to connect")) {
+            return "Timeout: PC tidak merespons";
+        }
+        return "Gagal konek ke PC";
+    }
+
     private void sendStatus(String msg) {
-        Intent i = new Intent(ACTION_STATUS);
-        i.putExtra(EXTRA_MSG, msg);
-        i.setPackage(getPackageName());
-        sendBroadcast(i);
+        try {
+            Intent i = new Intent(ACTION_STATUS);
+            i.putExtra(EXTRA_MSG, msg);
+            i.setPackage(getPackageName());
+            sendBroadcast(i);
+        } catch (Exception ignored) {}
     }
 
     private void stopCapture() {
