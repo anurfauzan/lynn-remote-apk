@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Lynn Remote</string>
+    <string name="accessibility_desc">Lynn Remote memakai aksesibilitas hanya saat sesi pairing aktif, supaya PC bisa tap dan swipe di HP ini. Matikan kapan saja dari Pengaturan.</string>
+</resources>
