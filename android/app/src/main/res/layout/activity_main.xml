@@ -103,6 +103,9 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:hint="Token"
+            android:inputType="textPassword"
+            android:importantForAutofill="no"
+            android:saveEnabled="false"
             android:textColor="@color/text"
             android:textColorHint="@color/hint" />
 
