@@ -31,15 +31,15 @@ public class MainActivity extends AppCompatActivity {
     private String host;
     private int port = 17890;
     private String token;
+    private boolean receiverRegistered;
 
     private final BroadcastReceiver statusReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
             String msg = intent.getStringExtra(ScreenShareService.EXTRA_MSG);
-            if (msg != null) {
-                statusText.setText(msg);
-                if (msg.startsWith("Pairing berhasil")) requestShare();
-            }
+            if (msg == null || statusText == null) return;
+            statusText.setText(msg);
+            if (shouldClearToken(msg)) clearSecrets();
         }
     };
 
@@ -66,8 +66,24 @@ public class MainActivity extends AppCompatActivity {
                 startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
         findViewById(R.id.stopBtn).setOnClickListener(v -> {
             stopService(new Intent(this, ScreenShareService.class));
+            clearSecrets();
             statusText.setText("Sesi dihentikan");
         });
+    }
+
+    private boolean shouldClearToken(String msg) {
+        String lower = msg.toLowerCase();
+        return lower.contains("terputus")
+                || lower.contains("dihentikan")
+                || lower.contains("ditolak")
+                || lower.contains("timeout")
+                || lower.contains("refused")
+                || lower.contains("gagal");
+    }
+
+    private void clearSecrets() {
+        token = null;
+        if (tokenInput != null) tokenInput.setText("");
     }
 
     private void startScan() {
@@ -80,7 +96,7 @@ public class MainActivity extends AppCompatActivity {
                 .setDesiredBarcodeFormats(IntentIntegrator.QR_CODE)
                 .setPrompt("Scan QR dari Lynn Remote di PC")
                 .setBeepEnabled(false)
-                .setOrientationLocked(true)
+                .setOrientationLocked(false)
                 .initiateScan();
     }
 
@@ -112,7 +128,7 @@ public class MainActivity extends AppCompatActivity {
             port = p == null ? 17890 : Integer.parseInt(p);
             hostInput.setText(host);
             portInput.setText(String.valueOf(port));
-            tokenInput.setText(token);
+            tokenInput.setText("");
             startPairing();
         } catch (Exception e) {
             Toast.makeText(this, "QR tidak valid", Toast.LENGTH_SHORT).show();
@@ -120,12 +136,21 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void startPairing() {
-        Intent i = new Intent(this, ScreenShareService.class);
-        i.putExtra(ScreenShareService.EXTRA_HOST, host);
-        i.putExtra(ScreenShareService.EXTRA_PORT, port);
-        i.putExtra(ScreenShareService.EXTRA_TOKEN, token);
-        startForegroundService(i);
-        statusText.setText("Pairing dimulai...");
+        try {
+            Intent i = new Intent(this, ScreenShareService.class);
+            i.putExtra(ScreenShareService.EXTRA_HOST, host);
+            i.putExtra(ScreenShareService.EXTRA_PORT, port);
+            i.putExtra(ScreenShareService.EXTRA_TOKEN, token);
+            if (Build.VERSION.SDK_INT >= 26) {
+                startForegroundService(i);
+            } else {
+                startService(i);
+            }
+            tokenInput.setText("");
+            statusText.setText("Pairing dimulai...");
+        } catch (Exception e) {
+            statusText.setText("Gagal mulai pairing");
+        }
     }
 
     private void requestShare() {
@@ -133,8 +158,16 @@ public class MainActivity extends AppCompatActivity {
             Toast.makeText(this, "Pairing dulu lewat QR", Toast.LENGTH_SHORT).show();
             return;
         }
-        MediaProjectionManager mgr = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
-        startActivityForResult(mgr.createScreenCaptureIntent(), REQ_CAPTURE);
+        try {
+            MediaProjectionManager mgr = (MediaProjectionManager) getSystemService(MEDIA_PROJECTION_SERVICE);
+            if (mgr == null) {
+                statusText.setText("Izin share layar tidak tersedia");
+                return;
+            }
+            startActivityForResult(mgr.createScreenCaptureIntent(), REQ_CAPTURE);
+        } catch (Exception e) {
+            statusText.setText("Tidak bisa membuka izin share layar");
+        }
     }
 
     @Override
@@ -146,10 +179,18 @@ public class MainActivity extends AppCompatActivity {
         }
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQ_CAPTURE && resultCode == RESULT_OK && data != null) {
-            Intent i = new Intent(this, ScreenShareService.class);
-            i.putExtra(ScreenShareService.EXTRA_RESULT_CODE, resultCode);
-            i.putExtra(ScreenShareService.EXTRA_RESULT_DATA, data);
-            startForegroundService(i);
+            try {
+                Intent i = new Intent(this, ScreenShareService.class);
+                i.putExtra(ScreenShareService.EXTRA_RESULT_CODE, resultCode);
+                i.putExtra(ScreenShareService.EXTRA_RESULT_DATA, data);
+                if (Build.VERSION.SDK_INT >= 26) {
+                    startForegroundService(i);
+                } else {
+                    startService(i);
+                }
+            } catch (Exception e) {
+                statusText.setText("Gagal mulai share layar");
+            }
         } else if (requestCode == REQ_CAPTURE) {
             statusText.setText("Share layar dibatalkan");
         }
@@ -166,21 +207,27 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override
-    protected void onResume() {
-        super.onResume();
+    protected void onStart() {
+        super.onStart();
         IntentFilter filter = new IntentFilter(ScreenShareService.ACTION_STATUS);
-        if (Build.VERSION.SDK_INT >= 33) {
-            registerReceiver(statusReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
-        } else {
-            registerReceiver(statusReceiver, filter);
+        if (!receiverRegistered) {
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(statusReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+            } else {
+                registerReceiver(statusReceiver, filter);
+            }
+            receiverRegistered = true;
         }
     }
 
     @Override
-    protected void onPause() {
-        super.onPause();
-        try {
-            unregisterReceiver(statusReceiver);
-        } catch (Exception ignored) {}
+    protected void onStop() {
+        if (receiverRegistered) {
+            try {
+                unregisterReceiver(statusReceiver);
+            } catch (Exception ignored) {}
+            receiverRegistered = false;
+        }
+        super.onStop();
     }
 }
